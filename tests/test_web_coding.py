@@ -328,6 +328,89 @@ class CodingWebTests(unittest.TestCase):
         self.assertNotIn("ID: R000001", "".join(prompts))
         self.assertEqual(new_store.job(self.alice, run_id)["status"], "completed")
 
+    def test_operational_diagnostics_delays_alerts_and_readiness(self):
+        from survey_coder.web_operations import report_alerts
+        run_id = self.draft()
+        self.start(run_id)
+        with self.store.connect() as db:
+            db.execute("UPDATE coding_jobs SET queued_at = ? WHERE run_id = ?", (time.time() - 301, run_id))
+        snapshot = self.store.diagnostics()
+        job = snapshot["jobs"][0]
+        self.assertGreaterEqual(job["queue_age_seconds"], 300)
+        self.assertTrue(job["delayed"])
+        for private in ("Clear teaching", "DO_NOT_SEND", "Test feedback", "fake-test-key", "What did you think"):
+            self.assertNotIn(private, json.dumps(snapshot))
+        self.assertIn("Delayed", self.client.get(f"/runs/{run_id}").text)
+        self.assertTrue(self.client.get(f"/api/runs/{run_id}").json()["delayed"])
+        self.app.state.worker_process = SimpleNamespace(poll=lambda: None)
+        self.assertEqual(self.client.get("/health/ready").status_code, 503)
+        self.store.worker_heartbeat("process")
+        self.assertEqual(self.client.get("/health/ready").status_code, 200)
+        with self.assertLogs("survey_coder.web_operations", level="ERROR") as logs:
+            active = report_alerts(self.store.diagnostics(), set())
+        self.assertIn("run_delayed:" + run_id, logs.output[0])
+        with self.assertNoLogs("survey_coder.web_operations"):
+            self.assertEqual(report_alerts(self.store.diagnostics(), active), active)
+        self.store.claim("worker")
+        with self.store.connect() as db:
+            db.execute("UPDATE coding_jobs SET started_at = ?", (time.time() - 301,))
+        # A live worker can still be stuck on a model request.
+        self.assertTrue(self.store.job(self.alice, run_id)["delayed"])
+        self.store.checkpoint(run_id, "worker", [(0, "failed", None, "Model omitted this response ID.")])
+        snapshot = self.store.diagnostics()
+        self.assertFalse(snapshot["jobs"][0]["delayed"])
+        self.assertEqual(snapshot["failed_rows"], 1)
+        self.assertIsNotNone(snapshot["jobs"][0]["last_progress_at"])
+        with self.assertLogs("survey_coder.web_operations", level="WARNING") as logs:
+            self.assertEqual(report_alerts(snapshot, active), set())
+        self.assertIn("operational recovery", logs.output[0])
+        with self.store.connect() as db:
+            db.execute("UPDATE worker_health SET heartbeat_at = ?", (time.time() - 61,))
+        self.assertEqual(self.client.get("/health/ready").status_code, 503)
+
+    def test_backup_restore_preserves_artifacts_ownership_and_resumes_checkpoints(self):
+        from survey_coder.web_operations import copy_database
+        from survey_coder.web_store import Store
+        completed = self.draft()
+        self.start(completed)
+        work_once(self.store, call=self.fake_provider)
+        partial = self.draft()
+        self.start(partial)
+        self.store.claim("old-worker")
+        self.store.checkpoint(partial, "old-worker", [(0, "coded", ["Explanation"], None)])
+        backup, restored_path = self.database.parent / "backup.sqlite3", self.database.parent / "restored.sqlite3"
+        copy_database(self.database, backup)
+        # Work completed after the backup must not leak into the restored snapshot.
+        self.store.checkpoint(partial, "old-worker", [(1, "coded", ["Practice"], None)])
+        copy_database(backup, restored_path, restore=True)
+        restored = Store(restored_path)
+        self.assertEqual(restored_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        for key in ("workbook_id", "codebook_id", "result_id", "manifest_id"):
+            file_id = restored.job(self.alice, completed)[key]
+            self.assertEqual(bytes(restored.file(self.alice, file_id)["content"]), bytes(self.store.file(self.alice, file_id)["content"]))
+            self.assertIsNone(restored.file(self.bob, file_id))
+        self.assertIsNone(restored.session(self.client.cookies.get("survey_session")))
+        self.assertFalse(restored.diagnostics()["worker_healthy"])
+        self.assertFalse(restored.checkpoint(partial, "old-worker", [(2, "coded", [], None)]))
+        self.assertIn(1, restored.pending(partial))
+        calls = []
+        def provider(prompt, *args):
+            calls.append(prompt)
+            return self.fake_provider(prompt, *args)
+        work_once(restored, call=provider)
+        self.assertNotIn("ID: R000001", "".join(calls))
+        self.assertEqual(restored.job(self.alice, partial)["status"], "completed")
+        self.assertEqual(len(restored.row_results(partial)), 6)
+        with self.assertRaises(FileExistsError):
+            copy_database(backup, restored_path, restore=True)
+        invalid = self.database.parent / "invalid.sqlite3"
+        invalid.write_bytes(b"invalid")
+        rejected = self.database.parent / "rejected.sqlite3"
+        with self.assertRaises(Exception):
+            copy_database(invalid, rejected, restore=True)
+        self.assertFalse(rejected.exists())
+
     def test_model_configuration_is_checked_without_exposing_keys(self):
         run_id = self.draft()
         with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):

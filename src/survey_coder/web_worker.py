@@ -108,8 +108,9 @@ def execute_job(store: Store, job: dict, worker: str, call=None):
     store.finish(run_id, worker, csv, json.dumps(manifest, indent=2).encode())
 
 
-def work_once(store: Store, call=None) -> bool:
-    worker = secrets.token_hex(16)
+def work_once(store: Store, call=None, *, worker_id: str | None = None) -> bool:
+    worker = worker_id or secrets.token_hex(16)
+    store.worker_heartbeat(worker)
     job = store.claim(worker)
     if job is None:
         return False
@@ -117,6 +118,7 @@ def work_once(store: Store, call=None) -> bool:
 
     def heartbeat():
         while not stopped.wait(15):
+            store.worker_heartbeat(worker)
             if not store.renew(job["run_id"], worker):
                 return
 
@@ -141,8 +143,9 @@ def main():
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    worker_id = secrets.token_hex(16)
     while not stop.is_set():
-        if not work_once(store):
+        if not work_once(store, worker_id=worker_id):
             stop.wait(1)
 
 

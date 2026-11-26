@@ -195,6 +195,11 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
         downloads = "".join(f'<p><a class="button" href="/api/files/{job[key]}">{label}</a></p>'
                             for key, label in (("result_id", "Download coded CSV"), ("manifest_id", "Download run manifest")) if job[key])
         error = f'<p class="error" role="alert">{e(job["error"])}</p>' if job["error"] else ""
+        if job["delayed"]:
+            error += ('<p class="error" role="alert">Delayed: this run has waited or made no progress for at least '
+                      'five minutes. Contact the service maintainer if the delay continues. '
+                      'You can return later; do not submit another run. '
+                      'An interrupted provider request may incur another charge when processing resumes.</p>')
         diagnostics = ""
         if counts.get("failed"):
             error += '<p class="error">Some responses failed. Their code cells are blank.</p>'
@@ -213,6 +218,8 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
 <p>Successful results, blank rows and configured non-responses are preserved. Failed and unprocessed responses are sent one at a time using the original model and settings. New CSV and manifest downloads appear when this attempt finishes. Additional provider charges may apply.</p>
 <form action="/runs/{run_id}/retry" method="post">{hidden(user)}<button type="submit">Retry failed responses</button></form>'''
         state = job["status"].replace("_", " ").title()
+        if job["delayed"]:
+            state = "Delayed · " + state
         response = page(job["name"], f'''<section class="card"><p><a href="/">← My runs</a></p><h1>{e(job['name'])}</h1>
 <p role="status"><strong>{e(state)}</strong></p>{error}<dl class="counts">{count_list}</dl>{diagnostics}{retry_form}{downloads}
 <p><a href="/runs/{run_id}">Refresh status</a></p><p class="muted">You can close the browser and return from My runs.</p></section>''')

@@ -43,6 +43,16 @@ The server uses one configured provider/model for the first release. A model sel
 
 Work in the order below. Each item has an observable acceptance check. Complete the first milestone before adding workflow breadth.
 
+Implementation update (26 November 2026): the local service and tests cover the
+coding workflow, returning to runs, incomplete-row retry and checkpoint recovery
+through B10. B11 now adds maintainer diagnostics, worker heartbeats, delayed-run
+warnings, operational log alerts and verified database backup/restore commands.
+The restore test preserves artifact bytes and ownership and resumes saved work.
+See the README for the operational commands. Deployment acceptance remains
+separate: confirm the staff-laptop/live-model checks, connect log alerts to the
+agreed support channel and exercise the deployment's backup storage. B12 is the
+next implementation candidate after those B11 operational checks are agreed.
+
 ### Milestone 1: A working spreadsheet coding service
 
 | ID | Product backlog item | Acceptance check | Depends on |

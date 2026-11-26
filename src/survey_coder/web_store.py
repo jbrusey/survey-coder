@@ -15,6 +15,7 @@ import uuid
 SESSION_SECONDS = 8 * 60 * 60
 LOGIN_WINDOW_SECONDS = 60
 LOGIN_ATTEMPTS = 10
+DELAY_SECONDS = 300
 
 
 def validate_password(password: str):
@@ -77,6 +78,14 @@ class Store:
                     PRIMARY KEY (run_id, row_index)
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(coding_jobs)")}
+            for name in ("queued_at", "started_at", "last_progress_at"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE coding_jobs ADD COLUMN {name} REAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS worker_health (
+                worker_id TEXT PRIMARY KEY, heartbeat_at REAL NOT NULL
+            )""")
         path.chmod(0o600)
         # Equal password work for unknown and known users.
         self.dummy_password = password_hash(secrets.token_urlsafe(32))
@@ -215,7 +224,42 @@ class Store:
         result = dict(row)
         result["counts"] = json.loads(result["counts"])
         result["spec"] = json.loads(result["spec"]) if result["spec"] else None
+        result["delayed"] = self.is_delayed(result)
         return result
+
+    @staticmethod
+    def is_delayed(job: dict, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        since = (job.get("queued_at") if job["status"] == "queued" else
+                 job.get("last_progress_at") or job.get("started_at")) or job["created"]
+        return job["status"] in ("queued", "running") and now - since >= DELAY_SECONDS
+
+    def worker_heartbeat(self, worker_id: str):
+        with self.connect() as db:
+            now = time.time()
+            db.execute("DELETE FROM worker_health WHERE heartbeat_at < ?", (now - 86400,))
+            db.execute("INSERT OR REPLACE INTO worker_health VALUES (?, ?)", (worker_id, now))
+
+    def diagnostics(self) -> dict:
+        """Operational metadata only: never return names, comments, errors or settings."""
+        now = time.time()
+        with self.connect() as db:
+            rows = db.execute("""SELECT run_id, status, created, queued_at, started_at,
+                last_progress_at, lease_until, counts FROM coding_jobs
+                JOIN runs ON runs.id = coding_jobs.run_id WHERE status != 'draft'""").fetchall()
+            heartbeat = db.execute("SELECT MAX(heartbeat_at) FROM worker_health").fetchone()[0]
+        jobs = []
+        for row in rows:
+            job = dict(row)
+            counts = json.loads(job.pop("counts"))
+            job.update(completed_rows=counts.get("completed", 0), failed_rows=counts.get("failed", 0),
+                       remaining_rows=counts.get("remaining", 0), delayed=self.is_delayed(job, now))
+            job["queue_age_seconds"] = max(0, now - (job["queued_at"] or job["created"])) if job["status"] == "queued" else None
+            jobs.append(job)
+        return {"checked_at": now, "worker_healthy": heartbeat is not None and now - heartbeat < 60,
+                "worker_last_heartbeat_at": heartbeat, "jobs": jobs,
+                "failed_runs": sum(job["status"] in ("failed", "completed_with_errors") for job in jobs),
+                "failed_rows": sum(job["failed_rows"] for job in jobs)}
 
     def submit(self, owner: str, run_id: str, spec: dict) -> bool:
         with self.connect() as db:
@@ -233,8 +277,8 @@ class Store:
             counts = {"total": len(spec["data"]), "eligible": eligible, "completed": 0,
                       "failed": 0, "blank": row_states.count("blank"),
                       "non_response": row_states.count("non_response"), "remaining": eligible}
-            db.execute("UPDATE coding_jobs SET spec = ?, counts = ? WHERE run_id = ?",
-                       (json.dumps(spec), json.dumps(counts), run_id))
+            db.execute("UPDATE coding_jobs SET spec = ?, counts = ?, queued_at = ? WHERE run_id = ?",
+                       (json.dumps(spec), json.dumps(counts), time.time(), run_id))
             db.executemany("INSERT INTO coding_rows(run_id, row_index, state) VALUES (?, ?, ?)",
                            [(run_id, index, state) for index, state in enumerate(row_states)])
             db.execute("UPDATE runs SET status = 'queued' WHERE id = ?", (run_id,))
@@ -260,8 +304,9 @@ class Store:
             db.execute("""UPDATE coding_rows SET state = 'pending', labels = NULL, error = NULL
                 WHERE run_id = ? AND state = 'failed'""", (run_id,))
             db.execute("""UPDATE coding_jobs SET spec = ?, counts = ?, error = NULL,
-                lease_owner = NULL, lease_until = NULL, result_id = NULL, manifest_id = NULL
-                WHERE run_id = ?""", (json.dumps(spec), json.dumps(counts), run_id))
+                lease_owner = NULL, lease_until = NULL, result_id = NULL, manifest_id = NULL,
+                queued_at = ?, started_at = NULL, last_progress_at = NULL
+                WHERE run_id = ?""", (json.dumps(spec), json.dumps(counts), time.time(), run_id))
             db.execute("UPDATE runs SET status = 'queued' WHERE id = ?", (run_id,))
         return True
 
@@ -276,8 +321,8 @@ class Store:
                 ORDER BY coding_jobs.created LIMIT 1""", (now,)).fetchone()
             if row is None:
                 return None
-            db.execute("UPDATE coding_jobs SET lease_owner = ?, lease_until = ? WHERE run_id = ?",
-                       (worker, now + 60, row["run_id"]))
+            db.execute("UPDATE coding_jobs SET lease_owner = ?, lease_until = ?, started_at = ? WHERE run_id = ?",
+                       (worker, now + 60, now, row["run_id"]))
             db.execute("UPDATE runs SET status = 'running' WHERE id = ?", (row["run_id"],))
         return {**dict(row), "spec": json.loads(row["spec"])}
 
@@ -306,7 +351,8 @@ class Store:
             counts = json.loads(db.execute("SELECT counts FROM coding_jobs WHERE run_id = ?", (run_id,)).fetchone()[0])
             statuses = dict(db.execute("SELECT state, COUNT(*) FROM coding_rows WHERE run_id = ? GROUP BY state", (run_id,)))
             counts.update(completed=statuses.get("coded", 0), failed=statuses.get("failed", 0), remaining=statuses.get("pending", 0))
-            db.execute("UPDATE coding_jobs SET counts = ? WHERE run_id = ?", (json.dumps(counts), run_id))
+            db.execute("UPDATE coding_jobs SET counts = ?, last_progress_at = ? WHERE run_id = ?",
+                       (json.dumps(counts), time.time(), run_id))
         return True
 
     def row_results(self, run_id: str):

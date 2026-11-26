@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import getpass
 from html import escape
 import hmac
+import json
 import os
 from pathlib import Path
 import secrets
@@ -72,14 +73,32 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
     store = Store(Path(database))
     @asynccontextmanager
     async def lifespan(app):
+        from .web_operations import report_alerts
         process = None
         if start_worker:
             process = subprocess.Popen([sys.executable, "-m", "survey_coder.web_worker",
                                         "--database", str(Path(database).resolve())])
         app.state.worker_process = process
+        async def monitor():
+            previous = set()
+            while True:
+                await asyncio.sleep(15)
+                try:
+                    snapshot = await asyncio.to_thread(store.diagnostics)
+                except sqlite3.Error:
+                    snapshot = {"jobs": [], "worker_healthy": False, "database_unavailable": True}
+                previous = report_alerts(snapshot, previous)
+
+        monitor_task = asyncio.create_task(monitor()) if start_worker else None
         try:
             yield
         finally:
+            if monitor_task is not None:
+                monitor_task.cancel()
+                try:
+                    await monitor_task
+                except asyncio.CancelledError:
+                    pass
             if process is not None:
                 process.terminate()
                 try:
@@ -166,7 +185,12 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
     @app.get("/health/ready")
     def ready():
         process = getattr(app.state, "worker_process", None)
-        if configuration_problem(config) or process is None or process.poll() is not None:
+        try:
+            worker_healthy = store.diagnostics()["worker_healthy"]
+        except sqlite3.Error:
+            raise HTTPException(503, "Coding database is unavailable.") from None
+        if (configuration_problem(config) or process is None or process.poll() is not None
+                or not worker_healthy):
             raise HTTPException(503, "Coding worker or model configuration is unavailable.")
         return {"status": "ready", "provider_connectivity": "Verified when a coding request succeeds."}
 
@@ -238,6 +262,7 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
         job = store.job(user["id"], run_id)
         if job:
             result.update(counts=job["counts"], error=job["error"], result_id=job["result_id"], manifest_id=job["manifest_id"])
+            result["delayed"] = job["delayed"]
             from .web_failures import failure_report
             result["failures"] = failure_report(store.row_results(run_id))
             result["retry_count"] = (job["spec"] or {}).get("retry_count", 0)
@@ -270,6 +295,10 @@ def main():
     disable.add_argument("username")
     enable = commands.add_parser("enable-user", help="Re-enable an account without changing its password or data")
     enable.add_argument("username")
+    commands.add_parser("diagnostics", help="Print operational metadata without survey text")
+    for command in ("backup", "restore"):
+        transfer = commands.add_parser(command, help=f"{command.title()} the complete database to a new path")
+        transfer.add_argument("destination", type=Path)
     serve = commands.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
@@ -301,6 +330,18 @@ def main():
         if not Store(args.database).enable_user(args.username):
             parser.error("Account not found. Check the account name and --database path.")
         print("Account enabled. Sign in with your current password.")
+    elif args.command == "diagnostics":
+        if not args.database.is_file():
+            parser.error("Database does not exist. Check --database.")
+        print(json.dumps(Store(args.database).diagnostics(), indent=2))
+    elif args.command in ("backup", "restore"):
+        from .web_operations import copy_database
+        try:
+            copy_database(args.database, args.destination, restore=args.command == "restore")
+        except (OSError, ValueError, sqlite3.Error):
+            parser.error("Database copy failed. Check source validity and destination permissions; destination must be a new path.")
+        print("Database copied and verified." if args.command == "backup" else
+              "Database restored and verified; sessions revoked. Start the service with the restored database path.")
     else:
         if args.local_http and args.host not in ("127.0.0.1", "localhost"):
             parser.error("--local-http requires a loopback bind address.")

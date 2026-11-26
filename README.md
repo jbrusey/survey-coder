@@ -204,13 +204,63 @@ Account sign-in is a local foundation pending the hosting team's institutional
 identity integration. Provider credentials stay in the server environment.
 
 `GET /health/live` checks web-process liveness only. `GET /health/ready` checks
-the worker process and required configuration, not live provider connectivity.
+the worker process, a persisted worker heartbeat less than 60 seconds old, database
+access and required configuration, not live provider connectivity. It can return
+503 during worker startup.
 Authenticated endpoints are `GET /api/me`, `GET /api/runs`,
 `GET /api/runs/{run_id}` and `GET /api/files/{file_id}`. The resource endpoints
 enforce ownership on the server. Browser pages use `/runs/new`,
 `POST /runs/upload`, `/runs/{id}/setup`, `POST /runs/{id}/start` and `/runs/{id}`.
 Uploads, submission and `POST /runs/{id}/retry` require the current session's CSRF
 token. The run API includes safe failure summaries and failed row IDs.
+
+Maintainers can inspect queue age, last progress time, worker heartbeat and failure
+counts without displaying survey comments, run names, credentials or model settings:
+
+```bash
+uv run --extra web survey-coder-web diagnostics
+```
+
+Use the global `--database` option for a non-default database. Times are Unix
+timestamps; queue ages are seconds. A queued run waiting five minutes, or a running
+run with no saved progress for five minutes, shows **Delayed** on its status page
+and `delayed: true` in its owner-only run API. A heartbeat alone does not establish
+progress. The threshold is an initial support threshold, pending pilot capacity
+measurements; a slow provider request can trigger it.
+
+While `serve` is running, a monitor checks every 15 seconds and logs
+`Survey Coder operational alert: worker_unavailable` or `run_delayed:<run UUID>`
+at ERROR level. It logs each transition once and a recovery at WARNING level;
+restarting the application resets that suppression. Route these events through
+the deployment log collector to the service owner's agreed alert channel.
+Monitor `/health/live` externally as well: a stopped web process cannot send its
+own log alerts. The diagnostics command is local maintainer access, not a new
+application role or a public diagnostics endpoint.
+
+Back up the complete database, including uploaded workbooks, codebooks, run
+snapshots, row checkpoints and downloadable artifacts, using SQLite's consistent
+online backup API:
+
+```bash
+uv run --extra web survey-coder-web backup /secure/backups/survey-coder.sqlite3
+uv run --extra web survey-coder-web --database /secure/backups/survey-coder.sqlite3 restore /secure/restore/web.sqlite3
+```
+
+Both commands require a new destination path and an existing parent directory;
+they never overwrite a file. Copies have owner-only file permissions and undergo
+database integrity and foreign-key checks. Keep backups under the same access and
+retention controls as source data. Restore to a new path, stop the old service and
+workers, then start the service using `--database /secure/restore/web.sqlite3`.
+Do not run both deployments against the same provider workload. Restoring revokes
+saved sessions and clears saved worker leases/health; users sign in again and
+unfinished jobs resume from saved checkpoints. Interrupted requests may incur
+another provider charge. Server configuration and provider credentials are outside
+the database and must be provisioned separately. Keep an off-machine backup under
+the deployment's backup policy; these commands do not schedule or replicate copies.
+
+The automated restore exercise checks artifact bytes, ownership, session revocation
+and resumption without recoding committed rows. Delivery of alerts and recovery
+from the deployment's actual backup storage still require an operational exercise.
 
 Run the web tests together with the existing suite:
 
