@@ -250,7 +250,7 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
         else:
             content = '<p>No coding runs yet.</p>'
         return page("My runs", f"""<section class="card"><div class="topline"><div>
-<h1>My runs</h1><p class="muted">{escape(user['username'])} · Survey user</p></div>
+<h1>My runs</h1><p class="muted">{escape(user['display_name'] or user['username'])} · Survey user</p></div>
 <form action="{base_path}/logout" method="post"><input type="hidden" name="csrf" value="{user['csrf']}">
 <button type="submit">Sign out</button></form></div><p><a class="button" href="{base_path}/runs/new">New coding run</a></p>{content}</section>""")
 
@@ -298,6 +298,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     add = commands.add_parser("create-user", help="Provision a Survey user; passwords are prompted")
     add.add_argument("username")
+    add.add_argument("--name", default="", help="Person name shown after sign-in")
     reset = commands.add_parser("reset-password", help="Reset a password while preserving the user's runs and files")
     reset.add_argument("username")
     reset.add_argument("--enable", action="store_true", help="Also re-enable a disabled account")
@@ -325,7 +326,7 @@ def main():
         try:
             store = Store(args.database)
             if args.command == "create-user":
-                store.add_user(args.username, password)
+                store.add_user(args.username, password, display_name=args.name)
             elif not store.reset_password(args.username, password, enable=args.enable):
                 parser.error("Account not found. Check the account name and --database path.")
         except (ValueError, sqlite3.IntegrityError) as exc:
