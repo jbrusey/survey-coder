@@ -52,12 +52,12 @@ See the README for the operational commands. Deployment acceptance remains
 separate: confirm the staff-laptop/live-model checks, connect log alerts to the
 agreed support channel and exercise the deployment's backup storage.
 
-Priority update (26 November 2026): James reports that the service is running at
+Priority update (26 November 2026): The maintainer reports that the service is running at
 [the testing URL](https://cogentee.coventry.ac.uk/survey-coder/) and is sufficient
 for current testing. Defer B12 below the feature candidates B14–B22; revisit it
 before wider pilot use or when testing reveals capacity or availability problems.
 B13 is also deferred because CSV import and multiple-question coding are not
-important to the user at present; revisit it when either is requested. James has
+important to the user at present; revisit it when either is requested. The maintainer has
 promoted B17 ahead of B14–B16. B12 and B13 remain incomplete and do not block
 current feature testing.
 
@@ -71,7 +71,7 @@ mechanics. Review the reference sample and its suitability separately from these
 functional checks.
 
 B17 usability update (27 November 2026): exact code/column-name matches and
-matching ID columns are preselected for review. James confirmed that blank
+matching ID columns are preselected for review. The maintainer confirmed that blank
 reference cells in the test data mean code absent, so new mapping forms default
 to interpreting them as zero, with an explicit unknown/exclude alternative.
 Reports record this choice. Unmatched rows and missing AI predictions remain

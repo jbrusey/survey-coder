@@ -44,6 +44,27 @@ class WebTests(unittest.TestCase):
         return client.post("/login", data={"username": username, "password": password, "csrf": csrf},
                            follow_redirects=False)
 
+    def test_person_name_is_stored_and_escaped_on_home_page(self):
+        self.store.add_user("eur016", "amanda-test-password", display_name="Amanda Reece <test>")
+        self.assertEqual(self.login(username="eur016", password="amanda-test-password").status_code, 303)
+        self.assertIn("Amanda Reece &lt;test&gt;", self.client.get("/").text)
+        self.assertEqual(self.client.get("/api/me").json()["username"], "eur016")
+
+    def test_existing_account_database_gains_person_name_without_losing_accounts(self):
+        legacy = Path(self.directory.name) / "legacy.sqlite3"
+        with sqlite3.connect(legacy) as db:
+            db.execute("CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, "
+                       "password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)")
+            db.execute("INSERT INTO users VALUES ('legacy-id', 'legacy', 'preserved-hash', 1)")
+        from survey_coder.web_store import Store
+        store = Store(legacy)
+        with store.connect() as db:
+            row = db.execute("SELECT * FROM users WHERE id='legacy-id'").fetchone()
+            self.assertEqual(row["password_hash"], "preserved-hash")
+            self.assertEqual(row["display_name"], "")
+        store.add_user("eur016", "amanda-test-password", display_name="Amanda Reece")
+        self.assertEqual(store.authenticate("eur016", "amanda-test-password")["display_name"], "Amanda Reece")
+
     def test_sign_in_single_role_and_sign_out(self):
         self.assertEqual(self.client.get("/", follow_redirects=False).status_code, 303)
         response = self.login(username=" ALICE ")

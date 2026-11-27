@@ -42,7 +42,8 @@ Install the optional web dependencies and provision an account:
 
 ```bash
 uv sync --extra web
-uv run --extra web survey-coder-web create-user james
+# Omit --name when no display name is needed.
+uv run --extra web survey-coder-web create-user "<account>" --name "<display-name>"
 ```
 
 The command prompts for a password of at least 12 characters and confirmation;
@@ -194,7 +195,7 @@ prefix headers to determine its public path.
 To reset a forgotten password without losing runs or files:
 
 ```bash
-uv run --extra web survey-coder-web reset-password james
+uv run --extra web survey-coder-web reset-password "<account>"
 ```
 
 Enter the new password twice at the hidden prompts (at least 12 characters).
@@ -206,13 +207,13 @@ reset command to re-enable it. Use the same database path as the server.
 To re-enable an account without another password reset:
 
 ```bash
-uv run --extra web survey-coder-web enable-user james
+uv run --extra web survey-coder-web enable-user "<account>"
 ```
 
 To disable an account and revoke its sessions:
 
 ```bash
-uv run --extra web survey-coder-web disable-user james
+uv run --extra web survey-coder-web disable-user "<account>"
 ```
 
 Account names are case-insensitive. The default SQLite database lives at

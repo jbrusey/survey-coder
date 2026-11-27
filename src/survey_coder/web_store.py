@@ -86,6 +86,8 @@ class Store:
                 );
             """)
             db.execute("BEGIN IMMEDIATE")
+            if "display_name" not in {row["name"] for row in db.execute("PRAGMA table_info(users)")}:
+                db.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(coding_jobs)")}
             for name in ("queued_at", "started_at", "last_progress_at"):
                 if name not in columns:
@@ -108,15 +110,18 @@ class Store:
         finally:
             db.close()
 
-    def add_user(self, username: str, password: str) -> str:
+    def add_user(self, username: str, password: str, *, display_name: str = "") -> str:
         username = username.strip().casefold()
         if not username or len(username) > 254:
             raise ValueError("Use an account name between 1 and 254 characters.")
+        display_name = display_name.strip()
+        if len(display_name) > 254:
+            raise ValueError("Use a person name of at most 254 characters.")
         validate_password(password)
         user_id = str(uuid.uuid4())
         with self.connect() as db:
-            db.execute("INSERT INTO users(id, username, password_hash) VALUES (?, ?, ?)",
-                       (user_id, username, password_hash(password)))
+            db.execute("INSERT INTO users(id, username, password_hash, display_name) VALUES (?, ?, ?, ?)",
+                       (user_id, username, password_hash(password), display_name))
         return user_id
 
     def reset_password(self, username: str, password: str, *, enable: bool = False) -> bool:
@@ -183,7 +188,7 @@ class Store:
 
     def session(self, token: str):
         with self.connect() as db:
-            return db.execute("""SELECT users.id, users.username, sessions.csrf FROM sessions
+            return db.execute("""SELECT users.id, users.username, users.display_name, sessions.csrf FROM sessions
                 JOIN users ON users.id = sessions.user_id
                 WHERE sessions.digest = ? AND sessions.expires > ? AND users.active = 1""",
                               (token_hash(token), time.time())).fetchone()
