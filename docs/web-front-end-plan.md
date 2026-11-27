@@ -50,8 +50,35 @@ warnings, operational log alerts and verified database backup/restore commands.
 The restore test preserves artifact bytes and ownership and resumes saved work.
 See the README for the operational commands. Deployment acceptance remains
 separate: confirm the staff-laptop/live-model checks, connect log alerts to the
-agreed support channel and exercise the deployment's backup storage. B12 is the
-next implementation candidate after those B11 operational checks are agreed.
+agreed support channel and exercise the deployment's backup storage.
+
+Priority update (26 November 2026): James reports that the service is running at
+[the testing URL](https://cogentee.coventry.ac.uk/survey-coder/) and is sufficient
+for current testing. Defer B12 below the feature candidates B14–B22; revisit it
+before wider pilot use or when testing reveals capacity or availability problems.
+B13 is also deferred because CSV import and multiple-question coding are not
+important to the user at present; revisit it when either is requested. James has
+promoted B17 ahead of B14–B16. B12 and B13 remain incomplete and do not block
+current feature testing.
+
+B17 implementation: finished runs now accept an XLSX reference workbook with
+explicit ID and code-column mappings. Saved reports include coverage, pooled and
+per-code agreement, support, confusion counts and undefined metrics. Missing
+labels remain missing. Each report pins the reference workbook, coded CSV and run
+manifest used, and remains available after retries. The shared evaluator and CLI
+support arbitrary codes; fixed metric and browser-workflow fixtures verify the
+mechanics. Review the reference sample and its suitability separately from these
+functional checks.
+
+B17 usability update (27 November 2026): exact code/column-name matches and
+matching ID columns are preselected for review. James confirmed that blank
+reference cells in the test data mean code absent, so new mapping forms default
+to interpreting them as zero, with an explicit unknown/exclude alternative.
+Reports record this choice. Unmatched rows and missing AI predictions remain
+excluded, and previously saved reports keep their original interpretation.
+The results page leads with pooled kappa, matching-label percentage and coverage,
+then a compact per-code table. Detailed counts, mappings and optional downloads
+are expandable; reading the JSON download is not required to interpret the run.
 
 ### Milestone 1: A working spreadsheet coding service
 
@@ -75,7 +102,6 @@ next implementation candidate after those B11 operational checks are agreed.
 | B09 | Handle model failures and retry incomplete work | Simulate a timeout, rate limit, malformed output and missing response IDs. The service records errors and marks affected rows incomplete. Retry commits only missing results, preserves earlier successes and records attempts. Warn that an interrupted provider call may incur another charge. | B08 |
 | B10 | Recover from a worker or application restart | Restart a worker mid-run and restart the web application. Persisted state remains accessible; incomplete work resumes or becomes eligible for an explicit retry, without duplicate output rows or lost completed results. | B09 |
 | B11 | Make service failures visible and supportable | A maintainer can inspect web/worker health, queue age, last progress time and failure counts without reading survey comments. A stalled worker produces a visible delayed status and an operational alert through the agreed channel. Restore a test run and its artifacts from backup. | B10 |
-| B12 | Check normal pilot availability and capacity | Agree expected workbook size, concurrent runs and service hours. Run a representative workload plus a second user accessing the UI; record queue time, throughput, failures and availability. Agree measurable targets with the service owner, then repeat the checks against those targets. | B11 |
 
 **Milestone 2 exit:** users can return to jobs, recover incomplete work and obtain support when the service fails. Record observed availability and recovery behaviour. Do not claim an uptime percentage from a successful demonstration or an untested infrastructure choice.
 
@@ -85,16 +111,26 @@ These items are ordered candidates. Promote an item when a pilot user needs it a
 
 | ID | Requirement that triggers the item | Product backlog item and acceptance check |
 | --- | --- | --- |
-| B13 | Users receive CSV files or need several questions | Add CSV import or repeat the established question/codebook mapping within one workbook. Verify row identity, independent question statuses and unique output prefixes. Add only the requested format or mapping capability. |
+| B17 | Users have human-coded reference data and need agreement measures | Import reference labels and explicit code mappings. Report coverage, pooled and per-code agreement, support and confusion counts; verify against metric fixtures. Missing labels remain missing. Generalise the existing benchmark-specific evaluator first. |
 | B14 | Users repeat runs with the same settings | Save reusable setups and add run comparison. A user restores mappings and settings without saving credentials; each new run retains its own snapshots. |
 | B15 | Users need a different approved model | Add selection from server-managed model configurations. Each run identifies the chosen configuration; users cannot supply arbitrary endpoints or secrets. |
 | B16 | Users must correct AI labels inside the service | Add a response review screen. Save the original AI prediction and human correction separately, recording who changed what and when. No new role is needed for reviewing one's own run. |
-| B17 | Users have human-coded reference data and need agreement measures | Import reference labels and explicit code mappings. Report coverage, pooled and per-code agreement, support and confusion counts; verify against metric fixtures. Missing labels remain missing. Generalise the existing benchmark-specific evaluator first. |
 | B18 | Several people need access to the same work | Introduce shared workspaces and owner/member permissions. Verify permitted collaboration and denied access from outside the workspace. |
 | B19 | The pilot requires independent human coding and a reference set | Add assignments, independent submissions and disagreement resolution. Verify that coders cannot retrieve other labels before submission, then preserve submissions when recording adjudication. Add only the permissions needed for this separation. |
 | B20 | The evaluation protocol requires a sealed holdout | Add controlled partitions, a frozen candidate and a validation-custodian permission. Verify restrictions across previews, discovery, runs, APIs and exports before sealed data enters the workflow. |
 | B21 | Staff need to maintain codebooks within the service | Add structured codebook editing, version comparison and publication. Pin assignments and runs to versions; round-trip existing Markdown without dropping rules or examples. |
 | B22 | Users need help creating a codebook | Add optional theme discovery using permitted development data. Produce a draft for human review and record its source sample and settings. |
+
+### Deferred items
+
+B12 and B13 sit below B14–B22 for current testing. Revisit B12 before wider pilot
+use or when capacity or availability becomes a practical concern. Revisit B13
+when a user needs CSV import or multiple-question coding.
+
+| ID | Product backlog item | Acceptance check | Depends on |
+| --- | --- | --- | --- |
+| B12 | Check normal pilot availability and capacity | Agree expected workbook size, concurrent runs and service hours. Run a representative workload plus a second user accessing the UI; record queue time, throughput, failures and availability. Agree measurable targets with the service owner, then repeat the checks against those targets. | B11 |
+| B13 | Import CSV or code multiple questions | When requested, add CSV import or repeat the established question/codebook mapping within one workbook. Verify row identity, independent question statuses and unique output prefixes. Add only the requested format or mapping capability. | Established spreadsheet coding workflow |
 
 ## How to test the first coding run
 
@@ -110,7 +146,7 @@ Reuse the Python coding engine behind a small FastAPI service. Use one React/Typ
 
 Persist run records, input/codebook/prompt snapshots, batch attempts and output artifacts. Use a server-side worker with durable checkpoints. Choose the database, file storage and queue supported by the hosting team; confirm those choices through B08–B12. Keep the HTTP request separate from model execution so closing a laptop does not stop coding.
 
-The current engine offers spreadsheet loading, Markdown code extraction, model calls and nullable coded columns. Add job-level and batch-level status, strict response validation, progress callbacks and checkpointing. Extract reusable services from the GUI rather than invoking Tkinter or depending on GUI settings. The existing evaluator assumes two benchmark concepts and fills some missing labels with zero; leave it outside the first release and fix those assumptions in B17.
+The current engine offers spreadsheet loading, Markdown code extraction, model calls and nullable coded columns. Add job-level and batch-level status, strict response validation, progress callbacks and checkpointing. Extract reusable services from the GUI rather than invoking Tkinter or depending on GUI settings. B17 replaces the evaluator's two-concept assumptions with explicit mappings and excludes missing labels from comparisons rather than filling them with zero.
 
 Take an immutable run snapshot from the start so results remain traceable. Defer general project/dataset version management, structured codebook records, assignments and adjudication tables until their backlog items become requirements. Limit model requests to fields needed for coding. Keep credentials, uploaded data and diagnostic logs within the approved server environment and its access/retention rules.
 

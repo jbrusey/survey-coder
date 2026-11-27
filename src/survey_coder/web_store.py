@@ -77,6 +77,13 @@ class Store:
                     state TEXT NOT NULL, labels TEXT, error TEXT,
                     PRIMARY KEY (run_id, row_index)
                 );
+                CREATE TABLE IF NOT EXISTS evaluations (
+                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+                    reference_id TEXT NOT NULL REFERENCES files(id),
+                    result_id TEXT NOT NULL REFERENCES files(id),
+                    manifest_id TEXT NOT NULL REFERENCES files(id),
+                    report_id TEXT REFERENCES files(id), created REAL NOT NULL
+                );
             """)
             db.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(coding_jobs)")}
@@ -383,3 +390,45 @@ class Store:
             if db.execute("UPDATE coding_jobs SET error = ?, lease_until = NULL WHERE run_id = ? AND lease_owner = ?",
                           (error, run_id, worker)).rowcount:
                 db.execute("UPDATE runs SET status = 'failed' WHERE id = ?", (run_id,))
+
+    def new_evaluation(self, owner: str, run_id: str, reference: bytes) -> str | None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("""SELECT result_id, manifest_id FROM coding_jobs
+                JOIN runs ON runs.id = coding_jobs.run_id WHERE run_id = ? AND owner_id = ?
+                AND status IN ('completed', 'completed_with_errors', 'failed')""", (run_id, owner)).fetchone()
+            if job is None or not job["result_id"] or not job["manifest_id"]:
+                return None
+            evaluation_id, reference_id = str(uuid.uuid4()), str(uuid.uuid4())
+            db.execute("INSERT INTO files VALUES (?, ?, 'reference.xlsx', ?)", (reference_id, run_id, reference))
+            db.execute("INSERT INTO evaluations VALUES (?, ?, ?, ?, ?, NULL, ?)",
+                       (evaluation_id, run_id, reference_id, job["result_id"], job["manifest_id"], time.time()))
+        return evaluation_id
+
+    def evaluation(self, owner: str, evaluation_id: str):
+        with self.connect() as db:
+            row = db.execute("""SELECT evaluations.* FROM evaluations JOIN runs ON runs.id = evaluations.run_id
+                WHERE evaluations.id = ? AND runs.owner_id = ?""", (evaluation_id, owner)).fetchone()
+        return dict(row) if row else None
+
+    def evaluations(self, owner: str, run_id: str):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("""SELECT evaluations.* FROM evaluations
+                JOIN runs ON runs.id = evaluations.run_id WHERE runs.id = ? AND runs.owner_id = ?
+                ORDER BY evaluations.created DESC""", (run_id, owner))]
+
+    def save_evaluation(self, owner: str, evaluation_id: str, report: dict) -> bool:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            evaluation = db.execute("""SELECT evaluations.* FROM evaluations
+                JOIN runs ON runs.id = evaluations.run_id WHERE evaluations.id = ? AND runs.owner_id = ?""",
+                                    (evaluation_id, owner)).fetchone()
+            if evaluation is None:
+                return False
+            if evaluation["report_id"]:
+                return True  # Repeated submission preserves the original report and mappings.
+            report_id = str(uuid.uuid4())
+            db.execute("INSERT INTO files VALUES (?, ?, 'agreement_report.json', ?)",
+                       (report_id, evaluation["run_id"], json.dumps(report, indent=2, allow_nan=False).encode()))
+            db.execute("UPDATE evaluations SET report_id = ? WHERE id = ?", (report_id, evaluation_id))
+        return True

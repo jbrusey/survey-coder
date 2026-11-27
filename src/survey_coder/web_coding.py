@@ -9,6 +9,7 @@ import re
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 import pandas as pd
 
 from .config import api_key_environment_name, base_url_environment_name, load_config, load_prompt
@@ -137,9 +138,11 @@ def read_sheet(content: bytes, sheet: str) -> pd.DataFrame:
         header = next(values, ())
         if len(header) > MAX_COLUMNS:
             raise ValueError("Choose a sheet with at most 200 columns.")
-        if not header or any(cell is None or not str(cell).strip() for cell in header):
+        named = [index for index, cell in enumerate(header) if cell is not None and str(cell).strip()]
+        if not named:
             raise ValueError("The first row must contain a name for each column.")
-        columns = [str(cell).strip() for cell in header]
+        unnamed = [index for index in range(len(header)) if index not in named]
+        columns = [str(header[index]).strip() for index in named]
         if len({column.casefold() for column in columns}) != len(columns):
             raise ValueError("Column names must be unique.")
         characters = sum(len(column) for column in columns)
@@ -150,7 +153,13 @@ def read_sheet(content: bytes, sheet: str) -> pd.DataFrame:
             characters += sum(len(str(cell)) for cell in row if cell is not None)
             if characters > MAX_SHEET_CHARACTERS:
                 raise ValueError("The selected sheet exceeds 20 MiB of decoded cell text. Split it into smaller sheets.")
-            rows.append(row)
+            # Excel can retain empty columns through formatting or previously
+            # deleted cells. Drop only unnamed columns verified empty in every row.
+            for index in unnamed:
+                if row[index] is not None and str(row[index]).strip():
+                    letter = get_column_letter(index + 1)
+                    raise ValueError(f"Column {letter} contains data but has no header. Add a column name in the first row.")
+            rows.append(tuple(row[index] for index in named))
         if not rows:
             raise ValueError("The selected worksheet has no data rows.")
         return pd.DataFrame(rows, columns=columns, dtype=object)

@@ -50,8 +50,14 @@ def page(title: str, body: str) -> HTMLResponse:
 
 
 def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
-               config_path: str | None = None, start_worker: bool = False) -> FastAPI:
+               config_path: str | None = None, start_worker: bool = False,
+               base_path: str = "") -> FastAPI:
     from .web_coding import configuration_problem, server_config
+    if base_path and (not base_path.startswith("/") or base_path.endswith("/")
+                      or any(not part or not all(c.isascii() and (c.isalnum() or c in "-_")
+                                                for c in part) for part in base_path[1:].split("/"))):
+        raise ValueError("Use a base path such as /survey-coder, without a trailing slash.")
+    cookie_path = base_path + "/"
     config = server_config(config_path)
     parsed = urlsplit(origin)
     if (parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.path not in ("", "/")
@@ -107,7 +113,7 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
                     process.kill()
                     await asyncio.to_thread(process.wait)
 
-    app = FastAPI(title="Survey Coder", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(root_path=base_path, title="Survey Coder", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
@@ -129,7 +135,7 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
 
     def set_cookie(response: Response, name: str, value: str, age: int):
         response.set_cookie(name, value, max_age=age, httponly=True, secure=secure_cookie,
-                            samesite="strict", path="/")
+                            samesite="strict", path=cookie_path)
 
     def current_user(request: Request):
         user = store.session(request.cookies.get(SESSION_COOKIE, ""))
@@ -146,13 +152,15 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
                 or request.headers.get("sec-fetch-site") == "cross-site"):
             raise HTTPException(403, "Cross-site request rejected.")
 
-    async def form(request: Request, max_fields: int = 5) -> dict[str, str]:
+    async def form(request: Request, max_fields: int = 5, max_bytes: int = 8192) -> dict[str, str]:
         check_origin(request)
         if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
             raise HTTPException(415, "Submit the sign-in form.")
-        body = await request.body()
-        if len(body) > 8192:
-            raise HTTPException(413, "Form is too large.")
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > max_bytes:
+                raise HTTPException(413, "Form is too large.")
         try:
             values = parse_qs(body.decode("utf-8"), max_num_fields=max_fields)
         except (ValueError, UnicodeDecodeError):
@@ -170,7 +178,7 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
         warning = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
         response = page("Sign in", f"""<section class="card login"><h1>Sign in</h1>
 <p class="muted">Use the account supplied by your service maintainer.</p>{warning}
-<form action="/login" method="post"><input type="hidden" name="csrf" value="{csrf}">
+<form action="{base_path}/login" method="post"><input type="hidden" name="csrf" value="{csrf}">
 <label for="username">Account name</label><input id="username" name="username" autocomplete="username" maxlength="254" required>
 <label for="password">Password</label><input type="password" id="password" name="password" autocomplete="current-password" maxlength="1024" required>
 <p><button type="submit">Sign in</button></p></form></section>""")
@@ -216,9 +224,9 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
         # Rotate existing credentials when signing in again.
         store.revoke_session(request.cookies.get(SESSION_COOKIE, ""))
         token, _ = store.new_session(user["id"])
-        response = RedirectResponse("/", status_code=303)
+        response = RedirectResponse(base_path + "/", status_code=303)
         set_cookie(response, SESSION_COOKIE, token, SESSION_SECONDS)
-        response.delete_cookie(LOGIN_COOKIE, path="/")
+        response.delete_cookie(LOGIN_COOKIE, path=cookie_path)
         return response
 
     @app.post("/logout")
@@ -226,25 +234,25 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
         values = await form(request)
         check_csrf(user["csrf"], values.get("csrf", ""))
         store.revoke_session(request.cookies.get(SESSION_COOKIE, ""))
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(SESSION_COOKIE, path="/")
+        response = RedirectResponse(base_path + "/login", status_code=303)
+        response.delete_cookie(SESSION_COOKIE, path=cookie_path)
         return response
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         user = store.session(request.cookies.get(SESSION_COOKIE, ""))
         if user is None:
-            return RedirectResponse("/login", status_code=303)
+            return RedirectResponse(base_path + "/login", status_code=303)
         runs = store.runs(user["id"])
         if runs:
-            rows = "".join(f'<tr><td><a href="/runs/{escape(run["id"])}">{escape(run["name"])}</a></td><td>{escape(run["status"].replace("_", " "))}</td></tr>' for run in runs)
+            rows = "".join(f'<tr><td><a href="{base_path}/runs/{escape(run["id"])}">{escape(run["name"])}</a></td><td>{escape(run["status"].replace("_", " "))}</td></tr>' for run in runs)
             content = f'<table><thead><tr><th scope="col">Run</th><th scope="col">Status</th></tr></thead><tbody>{rows}</tbody></table>'
         else:
             content = '<p>No coding runs yet.</p>'
         return page("My runs", f"""<section class="card"><div class="topline"><div>
 <h1>My runs</h1><p class="muted">{escape(user['username'])} · Survey user</p></div>
-<form action="/logout" method="post"><input type="hidden" name="csrf" value="{user['csrf']}">
-<button type="submit">Sign out</button></form></div><p><a class="button" href="/runs/new">New coding run</a></p>{content}</section>""")
+<form action="{base_path}/logout" method="post"><input type="hidden" name="csrf" value="{user['csrf']}">
+<button type="submit">Sign out</button></form></div><p><a class="button" href="{base_path}/runs/new">New coding run</a></p>{content}</section>""")
 
     @app.get("/api/me")
     def me(user=Depends(current_user)):
@@ -277,7 +285,9 @@ def create_app(database: Path, *, origin: str, secure_cookie: bool = True,
                         headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(result["filename"], safe="")})
 
     from .web_routes import register_coding_routes
-    register_coding_routes(app, store, current_user, check_csrf, check_origin, form, page, config)
+    register_coding_routes(app, store, current_user, check_csrf, check_origin, form, page, config, base_path=base_path)
+    from .web_evaluation_routes import register_evaluation_routes
+    register_evaluation_routes(app, store, current_user, check_csrf, check_origin, form, page, base_path)
     return app
 
 
@@ -300,6 +310,7 @@ def main():
         transfer = commands.add_parser(command, help=f"{command.title()} the complete database to a new path")
         transfer.add_argument("destination", type=Path)
     serve = commands.add_parser("serve")
+    serve.add_argument("--base-path", default="", help="Public URL prefix, e.g. /survey-coder")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.add_argument("--origin", help="Public HTTPS origin when serving behind a reverse proxy")
@@ -350,7 +361,7 @@ def main():
             parser.error("Supply --origin https://your-service.example or --local-http for development.")
         try:
             app = create_app(args.database, origin=public_origin, secure_cookie=not args.local_http,
-                             config_path=args.config, start_worker=True)
+                             config_path=args.config, start_worker=True, base_path=args.base_path)
         except ValueError as exc:
             parser.error(str(exc))
         import uvicorn

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timezone
 from html import escape as e
 from urllib.parse import urlencode
 
@@ -15,7 +16,7 @@ from .web_coding import (MAX_CODEBOOK_BYTES, MAX_WORKBOOK_BYTES, configuration_p
 from .web_failures import failure_report
 
 
-def register_coding_routes(app, store, current_user, check_csrf, check_origin, form, page, config):
+def register_coding_routes(app, store, current_user, check_csrf, check_origin, form, page, config, base_path=""):
     def owned_job(user, run_id):
         job = store.job(user["id"], run_id)
         if job is None:
@@ -27,12 +28,12 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
 
     def new_page(user, error=""):
         warning = f'<p class="error" role="alert">{e(error)}</p>' if error else ""
-        response = page("New coding run", f'''<section class="card"><p><a href="/">← My runs</a></p>
+        response = page("New coding run", f'''<section class="card"><p><a href="{base_path}/">← My runs</a></p>
 <h1>New coding run</h1><p class="muted">1. Upload files → 2. Select responses → 3. Code and download</p>{warning}
-<form action="/runs/upload" method="post" enctype="multipart/form-data">{hidden(user)}
+<form action="{base_path}/runs/upload" method="post" enctype="multipart/form-data">{hidden(user)}
 <label for="name">Run name</label><input id="name" name="name" maxlength="150" placeholder="e.g. Module feedback, autumn" required>
 <label for="workbook">Spreadsheet (.xlsx)</label><input id="workbook" name="workbook" type="file" accept=".xlsx" required>
-<p class="muted">Up to 10 MiB; selected sheet up to 10,000 rows, 200 columns and 20 MiB of decoded cell text. Use column names in the first row. Imports use cached cell values.</p>
+<p class="muted">Up to 10 MiB; selected sheet up to 10,000 rows, 200 columns and 20 MiB of decoded cell text. Use column names in the first row. Entirely empty unnamed columns are ignored. Imports use cached cell values.</p>
 <label for="codebook">Existing codebook (.md)</label><input id="codebook" name="codebook" type="file" accept=".md" required>
 <p class="muted">UTF-8 Markdown, up to 1 MiB. Give each code a level-two heading, such as <code>## 1. Clear explanation</code>.</p>
 <p><button type="submit">Upload and continue</button></p></form></section>''')
@@ -85,7 +86,7 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
                 response.status_code = 422
                 return response
             run_id = store.draft(user["id"], name.strip(), workbook_bytes, codebook_bytes)
-        return RedirectResponse(f"/runs/{run_id}/setup", status_code=303)
+        return RedirectResponse(base_path + f"/runs/{run_id}/setup", status_code=303)
 
     def setup_page(user, job, sheet=None, error="", non_response_value=""):
         source = store.file(user["id"], job["workbook_id"])["content"]
@@ -96,19 +97,19 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
         try:
             frame = read_sheet(source, selected)
         except ValueError as exc:
-            return page("Select worksheet", f'''<section class="card"><p><a href="/">← My runs</a></p><h1>Select worksheet</h1>
+            return page("Select worksheet", f'''<section class="card"><p><a href="{base_path}/">← My runs</a></p><h1>Select worksheet</h1>
 <p class="error" role="alert">{e(str(exc))}</p><form method="get"><label for="sheet">Worksheet</label><select id="sheet" name="sheet">{sheet_options}</select>
 <p><button type="submit">Preview worksheet</button></p></form></section>''')
         options = "".join(f'<option value="{e(column)}">{e(column)}</option>' for column in frame.columns)
         code_list = "".join(f"<li>{e(code)}</li>" for code in codes)
         problem = configuration_problem(config)
         warning = f'<p class="error" role="alert">{e(error or problem)}</p>' if error or problem else ""
-        return page("Select responses", f'''<section class="card"><p><a href="/">← My runs</a></p>
+        return page("Select responses", f'''<section class="card"><p><a href="{base_path}/">← My runs</a></p>
 <h1>{e(job['name'])}</h1><p class="muted">2. Select responses · {len(frame)} source rows</p>{warning}
 <form method="get"><label for="preview-sheet">Worksheet</label><select id="preview-sheet" name="sheet">{sheet_options}</select>
 <p><button type="submit">Preview worksheet</button></p></form>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Worksheet preview">{frame.head(5).fillna('').to_html(index=False, escape=True)}</div>
-<form action="/runs/{job['run_id']}/start" method="post">{hidden(user)}<input type="hidden" name="sheet" value="{e(selected)}">
+<form action="{base_path}/runs/{job['run_id']}/start" method="post">{hidden(user)}<input type="hidden" name="sheet" value="{e(selected)}">
 <label for="column">Response column</label><select id="column" name="column" required><option value="" disabled selected>Choose a response column</option>{options}</select>
 <label for="id-column">Source ID column</label><select id="id-column" name="id_column"><option value="">Generate row IDs</option>{options}</select>
 <p class="muted">We include stable Survey_Row_ID values in the output and keep your source columns and row order.</p>
@@ -124,7 +125,7 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
     def setup(run_id: str, sheet: str | None = None, user=Depends(current_user)):
         job = owned_job(user, run_id)
         if job["status"] != "draft":
-            return RedirectResponse(f"/runs/{run_id}", status_code=303)
+            return RedirectResponse(base_path + f"/runs/{run_id}", status_code=303)
         return setup_page(user, job, sheet)
 
     @app.post("/runs/{run_id}/start")
@@ -133,7 +134,7 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
         check_csrf(user["csrf"], values.get("csrf", ""))
         job = owned_job(user, run_id)
         if job["status"] != "draft":
-            return RedirectResponse(f"/runs/{run_id}", status_code=303)
+            return RedirectResponse(base_path + f"/runs/{run_id}", status_code=303)
         problem = configuration_problem(config)
         if problem:
             raise HTTPException(503, problem)
@@ -170,10 +171,10 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
 <p>{len(codes)} codes · {e(run_config['provider'])} / {e(run_config['model'])}</p>
 <p>Coding continues on the server if you close the browser. Download results as CSV when it finishes.</p>
 <form method="post">{fields}<input type="hidden" name="confirmed" value="yes"><button type="submit">Start coding</button></form>
-<p><a href="/runs/{run_id}/setup?{e(urlencode({'sheet': sheet}))}">Back to mapping</a></p></section>''')
+<p><a href="{base_path}/runs/{run_id}/setup?{e(urlencode({'sheet': sheet}))}">Back to mapping</a></p></section>''')
         if not store.submit(user["id"], run_id, spec):
             raise HTTPException(404, "Run not found.")
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(base_path + f"/runs/{run_id}", status_code=303)
 
     @app.post("/runs/{run_id}/retry")
     async def retry(run_id: str, request: Request, user=Depends(current_user)):
@@ -183,16 +184,16 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
         owned_job(user, run_id)
         if not store.retry_failed(user["id"], run_id):
             raise HTTPException(409, "Only a finished run with unsuccessful responses can be retried. Refresh its status.")
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+        return RedirectResponse(base_path + f"/runs/{run_id}", status_code=303)
 
     @app.get("/runs/{run_id}")
     def status(run_id: str, user=Depends(current_user)):
         job = owned_job(user, run_id)
         if job["status"] == "draft":
-            return RedirectResponse(f"/runs/{run_id}/setup", status_code=303)
+            return RedirectResponse(base_path + f"/runs/{run_id}/setup", status_code=303)
         counts = job["counts"]
         count_list = "".join(f'<div><dt>{e(key.replace("_", " ").title())}</dt><dd>{value}</dd></div>' for key, value in counts.items())
-        downloads = "".join(f'<p><a class="button" href="/api/files/{job[key]}">{label}</a></p>'
+        downloads = "".join(f'<p><a class="button" href="{base_path}/api/files/{job[key]}">{label}</a></p>'
                             for key, label in (("result_id", "Download coded CSV"), ("manifest_id", "Download run manifest")) if job[key])
         error = f'<p class="error" role="alert">{e(job["error"])}</p>' if job["error"] else ""
         if job["delayed"]:
@@ -216,13 +217,21 @@ def register_coding_routes(app, store, current_user, check_csrf, check_origin, f
         if job["status"] in ("failed", "completed_with_errors") and (counts.get("failed") or counts.get("remaining")):
             retry_form = f'''<h2>Retry unsuccessful responses</h2>
 <p>Successful results, blank rows and configured non-responses are preserved. Failed and unprocessed responses are sent one at a time using the original model and settings. New CSV and manifest downloads appear when this attempt finishes. Additional provider charges may apply.</p>
-<form action="/runs/{run_id}/retry" method="post">{hidden(user)}<button type="submit">Retry failed responses</button></form>'''
+<form action="{base_path}/runs/{run_id}/retry" method="post">{hidden(user)}<button type="submit">Retry failed responses</button></form>'''
         state = job["status"].replace("_", " ").title()
         if job["delayed"]:
             state = "Delayed · " + state
-        response = page(job["name"], f'''<section class="card"><p><a href="/">← My runs</a></p><h1>{e(job['name'])}</h1>
-<p role="status"><strong>{e(state)}</strong></p>{error}<dl class="counts">{count_list}</dl>{diagnostics}{retry_form}{downloads}
-<p><a href="/runs/{run_id}">Refresh status</a></p><p class="muted">You can close the browser and return from My runs.</p></section>''')
+        evaluations = store.evaluations(user["id"], run_id)
+        agreement = '<h2>Reference agreement</h2>' if job["result_id"] or evaluations else ""
+        if job["result_id"]:
+            agreement += f'<p><a class="button" href="{base_path}/runs/{run_id}/evaluate">Compare with reference labels</a></p>'
+        if evaluations:
+            agreement += '<ul>' + "".join(
+                f'<li><a href="{base_path}/evaluations/{item["id"]}">{"Saved agreement report" if item["report_id"] else "Finish mapping reference labels"} · {datetime.fromtimestamp(item["created"], timezone.utc).strftime("%d %b %Y at %H:%M UTC")}</a></li>'
+                for item in evaluations) + '</ul>'
+        response = page(job["name"], f'''<section class="card"><p><a href="{base_path}/">← My runs</a></p><h1>{e(job['name'])}</h1>
+<p role="status"><strong>{e(state)}</strong></p>{error}<dl class="counts">{count_list}</dl>{diagnostics}{retry_form}{downloads}{agreement}
+<p><a href="{base_path}/runs/{run_id}">Refresh status</a></p><p class="muted">You can close the browser and return from My runs.</p></section>''')
         if job["status"] in ("queued", "running"):
             response.headers["Refresh"] = "5"
         return response

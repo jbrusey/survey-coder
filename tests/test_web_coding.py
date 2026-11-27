@@ -88,6 +88,42 @@ class CodingWebTests(unittest.TestCase):
         return json.dumps({"results": [{"id": identifier, "codes": labels[identifier]}
                                        for identifier in re.findall(r"ID: (R\d+)", prompt)]})
 
+    def test_https_proxy_prefix_login_upload_and_logout(self):
+        origin = "https://cogentee.coventry.ac.uk"
+        prefix = "/survey-coder"
+        app = create_app(self.database, origin=origin, base_path=prefix)
+        with TestClient(app, base_url=origin) as client:
+            response = client.get(prefix + "/", follow_redirects=False)
+            self.assertEqual(response.headers["location"], prefix + "/login")
+            response = client.get(prefix + "/login")
+            self.assertIn('action="/survey-coder/login"', response.text)
+            self.assertIn("Path=/survey-coder/", response.headers["set-cookie"])
+            self.assertIn("Secure", response.headers["set-cookie"])
+            csrf = client.cookies.get("survey_login_csrf")
+            response = client.post(prefix + "/login", headers={"Origin": origin},
+                data={"username": "alice", "password": "alice-password-123", "csrf": csrf},
+                follow_redirects=False)
+            self.assertEqual(response.headers["location"], prefix + "/")
+            home = client.get(prefix + "/")
+            self.assertIn('href="/survey-coder/runs/new"', home.text)
+            csrf = re.search(r'name="csrf" value="([^"]+)"', home.text).group(1)
+            new = client.get(prefix + "/runs/new")
+            self.assertIn('action="/survey-coder/runs/upload"', new.text)
+            response = client.post(prefix + "/runs/upload", headers={"Origin": origin},
+                data={"name": "Prefixed run", "csrf": csrf}, files={
+                    "workbook": ("feedback.xlsx", xlsx()), "codebook": ("codes.md", CODEBOOK)},
+                follow_redirects=False)
+            self.assertEqual(response.status_code, 303)
+            self.assertTrue(response.headers["location"].startswith(prefix + "/runs/"))
+            setup = client.get(response.headers["location"])
+            self.assertEqual(setup.status_code, 200)
+            self.assertIn('action="/survey-coder/runs/', setup.text)
+            response = client.post(prefix + "/logout", headers={"Origin": origin},
+                                   data={"csrf": csrf}, follow_redirects=False)
+            self.assertEqual(response.headers["location"], prefix + "/login")
+            self.assertIn("Path=/survey-coder/", response.headers["set-cookie"])
+            self.assertEqual(client.get(prefix + "/api/me").status_code, 401)
+
     def test_full_upload_preview_confirm_code_download_and_ownership(self):
         self.assertIn("New coding run", self.client.get("/").text)
         run_id = self.draft()
@@ -565,6 +601,32 @@ class InputValidationTests(unittest.TestCase):
         with patch("survey_coder.web_coding.MAX_SHEET_CHARACTERS", 30):
             with self.assertRaisesRegex(ValueError, "decoded cell text"):
                 read_sheet(xlsx([["ID", "Comment"], ["1", "abcdefghij"], ["2", "abcdefghij"]]), "Feedback")
+
+    def test_empty_unnamed_columns_are_ignored_without_losing_named_columns_or_rows(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Feedback"
+        sheet.append(["ID", None, "Comment", "Named but empty"])
+        sheet.append(["001", None, "Clear teaching", None])
+        sheet.append(["002", None, None, None])
+        # Formatting can extend the worksheet into columns with no header or data.
+        sheet.cell(row=3, column=10).number_format = "0"
+        content = BytesIO()
+        book.save(content)
+        frame = read_sheet(content.getvalue(), "Feedback")
+        self.assertEqual(list(frame.columns), ["ID", "Comment", "Named but empty"])
+        self.assertEqual(frame["ID"].tolist(), ["001", "002"])
+        self.assertEqual(frame.iloc[0]["Comment"], "Clear teaching")
+        self.assertTrue(frame["Named but empty"].isna().all())
+        self.assertTrue(pd.isna(frame.iloc[1]["Comment"]))
+
+    def test_unnamed_column_with_data_is_rejected_even_after_empty_rows(self):
+        for value in ("Unheaded data", 0, False):
+            for header in (["ID", "Comment", None], ["ID", "Comment", "   "]):
+                with self.subTest(value=value, header=header):
+                    content = xlsx([header, ["001", "First", None], ["002", "Second", value]])
+                    with self.assertRaisesRegex(ValueError, "Column C contains data but has no header"):
+                        read_sheet(content, "Feedback")
 
     def test_invalid_headings_and_output_names(self):
         for content in (b"## Codes_Applied", b"## Name\n## NAME"):

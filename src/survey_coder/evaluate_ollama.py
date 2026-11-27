@@ -1,6 +1,7 @@
 import pandas as pd
 
 from .evaluate_results import evaluate_predictions, parse_args
+from .evaluation import binary_labels
 
 
 def main():
@@ -16,18 +17,17 @@ def main():
     ):
         source = mappings[llm_col]
         if source not in df:
-            print(f"Warning: Expected LLM column '{source}' not found.")
-        prediction = df.get(source, pd.Series(0, index=df.index)).fillna(0).astype(int)
+            raise SystemExit(f"Expected LLM column '{source}' not found.")
+        prediction = df[source]
         predictions.append((concept, true_col, prediction))
 
-    if "Imp_MODULE_PACING_TIMELINE" in df or "Imp_TEACHING_MODEL_STRUCTURE" in df:
-        prediction = (
-            df.get("Imp_MODULE_PACING_TIMELINE", pd.Series(0, index=df.index)).fillna(0).eq(1)
-            | df.get("Imp_TEACHING_MODEL_STRUCTURE", pd.Series(0, index=df.index)).fillna(0).eq(1)
-        ).astype(int)
-    else:
-        print("Warning: Expected pacing or teaching-structure LLM column not found.")
-        prediction = pd.Series(0, index=df.index)
+    parts = []
+    for column in ("Imp_MODULE_PACING_TIMELINE", "Imp_TEACHING_MODEL_STRUCTURE"):
+        if column not in df:
+            raise SystemExit(f"Expected LLM column '{column}' not found.")
+        parts.append(pd.Series(binary_labels(df[column], column), dtype="Int64").eq(1))
+    # Nullable OR: a known positive wins; absent evidence is never a zero.
+    prediction = (parts[0] | parts[1]).astype("Int64")
     predictions.append(("Concept B (Overloaded)", "Hand coded - B", prediction))
 
     evaluate_predictions(df, predictions, args.output)

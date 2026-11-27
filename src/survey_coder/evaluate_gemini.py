@@ -18,8 +18,8 @@ def main():
     ):
         source = mappings[llm_col]
         if source not in df:
-            print(f"Warning: Expected LLM column '{source}' not found.")
-        prediction = df.get(source, pd.Series(0, index=df.index)).fillna(0).astype(int)
+            raise SystemExit(f"Expected LLM column '{source}' not found.")
+        prediction = df[source]
         predictions.append((concept, true_col, prediction))
 
     evaluate_predictions(df, predictions, args.output)

@@ -57,7 +57,8 @@ From **My runs**, choose **New coding run**:
 1. Upload an XLSX workbook and an existing UTF-8 Markdown codebook. Limits are
    10 MiB for the workbook, 1 MiB for the codebook, and 10,000 data rows / 200
    columns / 20 MiB of decoded cell text in the selected sheet. Code names use
-   level-two Markdown headings.
+   level-two Markdown headings. Entirely empty columns without headers are
+   ignored; a column containing data still needs a name in the first row.
 2. Select a worksheet, preview its data, choose the response and optional unique
    ID columns, and enter the question wording. If the survey uses a non-response
    value such as `D/A`, enter it in **Non-response value (optional)**. Matching
@@ -170,6 +171,26 @@ to ten per minute per directly connected client address; a reverse proxy shares
 that allowance unless the deployment adds its own trusted-client rate limiting.
 Forwarded headers do not override client addresses.
 
+For a URL prefix behind Apache, set the public origin and base path separately:
+
+```bash
+uv run --extra web survey-coder-web serve --port 8001 \
+  --origin https://cogentee.coventry.ac.uk --base-path /survey-coder
+```
+
+Inside the HTTPS virtual host, preserve the Host header and forward the prefix:
+
+```apache
+ProxyPreserveHost On
+RedirectMatch 301 ^/survey-coder$ /survey-coder/
+ProxyPass        /survey-coder/ http://127.0.0.1:8001/
+ProxyPassReverse /survey-coder/ http://127.0.0.1:8001/
+```
+
+Apache handles TLS; the loopback backend uses HTTP. Links, forms, redirects and
+cookie paths include the configured prefix. The app does not use forwarded
+prefix headers to determine its public path.
+
 To reset a forgotten password without losing runs or files:
 
 ```bash
@@ -261,6 +282,52 @@ the deployment's backup policy; these commands do not schedule or replicate copi
 The automated restore exercise checks artifact bytes, ownership, session revocation
 and resumption without recoding committed rows. Delivery of alerts and recovery
 from the deployment's actual backup storage still require an operational exercise.
+
+### Compare a run with human reference labels
+
+On a finished run, choose **Compare with reference labels**, upload an XLSX
+reference workbook, select its worksheet and map its ID column to either
+`Survey_Row_ID` or the run's chosen source ID column. Reference rows can be in a
+different order or cover a subset of the run. IDs must be unique and nonblank;
+matching trims whitespace and preserves case and leading zeros. Unknown IDs are
+rejected. Use text cells for IDs such as `001` in Excel.
+
+Exact matches between code names and reference column names are preselected, as
+are matching ID columns (preferring `Survey_Row_ID` when both ID columns exist).
+Matching is case-sensitive; review or change the selections before calculating.
+Map each code you want to evaluate to a distinct reference column.
+Labels must be `1` (present), `0` (absent) or blank. **Blank reference cells mean**
+defaults to **Code does not apply (same as 0)**. Choose **Unknown or not reviewed**
+instead when blank cells should be excluded. This setting applies only to supplied
+reference rows; run rows absent from the reference file remain missing. Codes left
+unmapped are listed as not evaluated. Missing AI predictions, failed responses,
+blank responses and configured non-responses remain excluded in both modes. A
+successfully coded empty code set supplies valid zeros. The saved report records
+the reference blank-cell policy and how many cells were interpreted as zero;
+existing reports retain their original interpretation.
+
+After calculation, the web page shows **Overall Cohen’s κ (pooled)**, matching-label
+percentage and comparison coverage at the top, followed by a compact per-code
+table. Detailed metrics, reference mappings and optional downloads can be expanded
+below. You can reopen this page from the saved agreement report link on the run.
+The overall kappa combines all compared response/code pairs; it is not an average
+of per-code kappas. The page flags comparisons with no reference negatives or no
+reference positives, and displays undefined kappa as **N/A**.
+
+The detailed report includes per-code and pooled confusion counts, positive and
+negative support, agreement (accuracy), precision, recall, F1 and Cohen's kappa. Coverage is
+the number of compared label pairs divided by all run rows times mapped codes.
+Pooled measures combine all compared row/code pairs, rather than averaging code
+scores. Undefined measures appear as **N/A** in the page and `null` in the JSON
+download; a report with zero comparable pairs makes no agreement claim.
+
+Each evaluation preserves its uploaded reference workbook and the exact coded CSV
+and manifest available at upload time. Later retries and repeated form submissions
+do not change a saved report; upload a new reference workbook to create another
+evaluation. Reports remain accessible from the run page, are included in database
+backups and are restricted to the run's owner. Reference labels are not sent to
+the model. Metrics describe the supplied reference sample; sample selection and
+human-label quality still determine how useful those figures are.
 
 Run the web tests together with the existing suite:
 
@@ -389,9 +456,18 @@ Compare the LLM results against manual coding to check for reliability.
 ```bash
 uv run evaluate-results \
   --input "final_results.csv" \
-  --output "evaluation_report.txt"
+  --mapping "Clear explanation" "Human_Clear" "Pos_Clear_Explanation" \
+  --mapping "Practice" "Human_Practice" "Pos_Practice" \
+  --output "evaluation_report.json"
 ```
-**Output:** A report containing Accuracy, F1-Score, and Cohen's Kappa agreement.
+Repeat `--mapping CODE REFERENCE_COLUMN PREDICTION_COLUMN` for arbitrary codes in
+the same CSV. Output is JSON containing coverage, pooled and per-code metrics and
+confusion counts. Empty cells remain missing and nonbinary labels are rejected.
+Without mappings, the original benchmark column names are still supported, but
+missing columns now cause an error instead of manufacturing zero predictions.
+The benchmark-specific Gemini and Ollama adapters also preserve missing labels;
+Ollama's combined pacing label is missing unless at least one component is a known
+positive or both components are known negatives.
 
 ---
 
